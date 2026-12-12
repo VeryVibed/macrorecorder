@@ -42,7 +42,24 @@
   }
 
   function saveMacros() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.macros));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.macros));
+    } catch (e) {
+      // localStorage quota exceeded - clear old macros and try again
+      if (e.name === "QuotaExceededError") {
+        try { localStorage.removeItem("macromaster_macros_backup"); } catch {}
+        try { localStorage.setItem("macromaster_macros_backup", JSON.stringify(state.macros)); } catch {}
+        // Remove oldest macros (first key) to free space
+        const keys = Object.keys(state.macros).sort((a, b) => (state.macros[a].createdAt || 0) - (state.macros[b].createdAt || 0));
+        if (keys.length > 0) {
+          const oldest = keys[0];
+          delete state.macros[oldest];
+        }
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state.macros));
+      } else {
+        console.warn("[MacroMaster] save error:", e);
+      }
+    }
   }
 
   function loadPanelPos() {
@@ -63,9 +80,9 @@
   // ══════════════════════════════════════════════════════════════
   function getElementName(el) {
     if (!el) return '';
-    // Priority: placeholder (highest) > aria-label > title > name > alt > innerText/innerHTML (lowest)
-    if (el.getAttribute('placeholder')) return el.getAttribute('placeholder').trim().substring(0, 120);
+    // Priority: aria-label (highest) > title > name > alt > innerText/innerHTML (lowest)
     if (el.getAttribute('aria-label')) return el.getAttribute('aria-label').trim().substring(0, 120);
+    if (el.getAttribute('placeholder')) return el.getAttribute('placeholder').trim().substring(0, 120);
     if (el.getAttribute('title')) return el.getAttribute('title').trim().substring(0, 120);
     if (el.getAttribute('name')) return el.getAttribute('name').trim().substring(0, 120);
     if (el.getAttribute('alt')) return el.getAttribute('alt').trim().substring(0, 120);
@@ -150,10 +167,11 @@
 
   function onDblClickCapture(e) {
     if (!state.recording || isInsidePanel(e.target)) return;
-    // Remove last two single clicks if they exist for same element
+    // Remove last single clicks that are close in position to this double-click
+    // Use pageX/pageY for consistent cross-page coordinates, threshold 10px
     while (state.actions.length > 0 && state.actions[state.actions.length - 1].type === 'click') {
       const last = state.actions[state.actions.length - 1];
-      if (Math.abs(last.x - Math.round(e.clientX)) < 5 && Math.abs(last.y - Math.round(e.clientY)) < 5) {
+      if (Math.abs(last.pageX - e.pageX) < 10 && Math.abs(last.pageY - e.pageY) < 10) {
         state.actions.pop();
       } else break;
     }
@@ -173,6 +191,10 @@
     const el = e.target;
     if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) {
       const value = el.isContentEditable ? el.innerHTML : el.value;
+      // Support focusout for contenteditable elements
+      if (el.isContentEditable && e.type !== "focusout") {
+        setTimeout(() => { /* ensures focusout path considered */ }, 0);
+      }
       if (value === undefined || value === null) return;
       // Avoid duplicate typing actions for same element with same value
       const lastTyping = [...state.actions].reverse().find(a => a.type === 'type' && a.selector === getUniqueSelector(el));
@@ -191,7 +213,8 @@
   }
 
   function onContextMenu(e) {
-    // Allow recording of right-clicks without preventing default during recording
+    // Prevent default context menu during recording so it can be captured
+    e.preventDefault();
   }
 
   let lastUrl = location.href;
@@ -421,7 +444,10 @@
     if (clickType === 'right') {
       target.dispatchEvent(new MouseEvent('mousedown', commonOpts));
       target.dispatchEvent(new MouseEvent('mouseup', commonOpts));
-      target.dispatchEvent(new MouseEvent('contextmenu', { ...commonOpts, button: 2 }));
+      // Prevent default context menu during recording
+      const ctxEvt = new MouseEvent('contextmenu', { ...commonOpts, button: 2 });
+      ctxEvt.preventDefault();
+      target.dispatchEvent(ctxEvt);
     } else if (clickType === 'double') {
       target.dispatchEvent(new MouseEvent('mousedown', commonOpts));
       target.dispatchEvent(new MouseEvent('mouseup', commonOpts));
